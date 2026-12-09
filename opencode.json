@@ -1,0 +1,13 @@
+﻿{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "filesystem": {
+      "type": "local",
+      "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "C:\\Users\\lorig\\documents\\IA-P1 BCN\\ictus-f5"]
+    },
+    "git": {
+      "type": "local",
+      "command": ["uvx", "mcp-server-git", "--repository", "C:\\Users\\lorig\\documents\\IA-P1 BCN\\ictus-f5"]
+    }
+  }
+}
