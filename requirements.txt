@@ -1,0 +1,17 @@
+@"
+pandas
+numpy
+scikit-learn
+tensorflow
+mlflow
+fastapi
+uvicorn
+pydantic
+streamlit
+plotly
+matplotlib
+seaborn
+joblib
+pytest
+"@ | Out-File -FilePath requirements.txt -Encoding utf8
+pip install -r requirements.txt
