@@ -2,10 +2,6 @@ import json
 from pathlib import Path
 
 import joblib
-import keras
-import mlflow
-import mlflow.keras
-import mlflow.sklearn
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
@@ -105,6 +101,8 @@ def entrenar_baseline(
 
 
 def construir_mlp_keras(input_dim, capas=(64, 32), dropout=0.3, learning_rate=1e-3):
+    import keras
+
     modelo = keras.Sequential([keras.layers.Input(shape=(input_dim,))])
     for unidades in capas:
         modelo.add(keras.layers.Dense(unidades, activation="relu"))
@@ -128,6 +126,9 @@ def ejecutar_experimentos_mlflow(
     tracking_uri="sqlite:///mlflow.db",
     random_state=42,
 ):
+    import mlflow
+    import mlflow.sklearn
+
     mlflow.set_tracking_uri(tracking_uri)
     mlflow.set_experiment(nombre_experimento)
 
@@ -232,6 +233,9 @@ def ejecutar_experimentos_mlflow(
                 )
 
             else:
+                import keras
+                import mlflow.keras
+
                 keras.utils.set_random_seed(random_state)
                 capas_tupla = tuple(int(x) for x in params["capas"].split("-"))
                 modelo = construir_mlp_keras(
@@ -356,6 +360,8 @@ def verificar_carga_artefactos(X_muestra, directorio_salida=DIRECTORIO_MODELOS):
 
     ruta_modelo = directorio / config["archivo_modelo"]
     if config["tipo_modelo"] == "keras":
+        import keras
+
         modelo = keras.models.load_model(ruta_modelo)
         probas = modelo.predict(X_proc, verbose=0).ravel()
     else:
