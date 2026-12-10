@@ -114,7 +114,7 @@ def predict(paciente: Paciente):
             probabilidad = float(np.ravel(app.state.modelo.predict(X, verbose=0))[0])
         else:
             probabilidad = float(app.state.modelo.predict_proba(X)[0, 1])
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise HTTPException(
             status_code=500, detail=f"Error al predecir: {exc}"
         ) from exc
