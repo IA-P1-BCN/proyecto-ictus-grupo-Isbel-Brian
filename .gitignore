@@ -9,3 +9,5 @@ modelos/*.h5
 modelos/*.pkl
 modelos/*.joblib
 .ipynb_checkpoints/
+
+mlflow.db
