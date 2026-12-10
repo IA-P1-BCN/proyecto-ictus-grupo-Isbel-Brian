@@ -1,0 +1,30 @@
+{
+  "experimento_mlflow": "riesgo-ictus-f5",
+  "run_id": "c49f053cc4364802900e7010f8098afd",
+  "run_name": "01_logreg_balanced_u040",
+  "tipo_modelo": "sklearn",
+  "familia": "LogisticRegression",
+  "archivo_modelo": "modelo_baseline.joblib",
+  "archivo_preprocesador": "preprocesador.joblib",
+  "umbral": 0.4,
+  "columnas_numericas": [
+    "age",
+    "hypertension",
+    "heart_disease",
+    "avg_glucose_level",
+    "bmi"
+  ],
+  "columnas_categoricas": [
+    "gender",
+    "ever_married",
+    "work_type",
+    "Residence_type",
+    "smoking_status"
+  ],
+  "metricas_validacion": {
+    "val_auc_roc": 0.8016660496112551,
+    "val_recall": 0.8378378378378378,
+    "val_precision": 0.1040268456375839,
+    "val_f1": 0.18507462686567164
+  }
+}

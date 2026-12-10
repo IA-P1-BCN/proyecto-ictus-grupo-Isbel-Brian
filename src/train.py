@@ -1,5 +1,10 @@
+import json
+from pathlib import Path
+
+import joblib
 import numpy as np
 import pandas as pd
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     f1_score,
@@ -8,14 +13,18 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 from sklearn.utils.class_weight import compute_class_weight
-from tensorflow import keras
 
 from src.preprocesado import (
+    COLUMNAS_CATEGORICAS,
+    COLUMNAS_NUMERICAS,
     ajustar_y_transformar,
     cargar_datos,
     construir_preprocesador,
     dividir_datos,
 )
+
+NOMBRE_EXPERIMENTO = "riesgo-ictus-f5"
+DIRECTORIO_MODELOS = Path("modelos")
 
 
 def evaluar_umbrales(y_true, y_proba, umbrales=None):
@@ -47,6 +56,16 @@ def seleccionar_umbral_optimo(tabla_umbrales, recall_minimo=0.80):
             by=["f1", "recall"], ascending=[False, False]
         ).iloc[0]
     return float(fila["umbral"]), fila.to_dict()
+
+
+def calcular_metricas_binarias(y_true, y_proba, umbral):
+    y_pred = (y_proba >= umbral).astype(int)
+    return {
+        "auc_roc": float(roc_auc_score(y_true, y_proba)),
+        "recall": float(recall_score(y_true, y_pred, zero_division=0)),
+        "precision": float(precision_score(y_true, y_pred, zero_division=0)),
+        "f1": float(f1_score(y_true, y_pred, zero_division=0)),
+    }
 
 
 def entrenar_baseline(
@@ -82,6 +101,8 @@ def entrenar_baseline(
 
 
 def construir_red(entrada_dim, random_state=42):
+    import keras
+
     keras.utils.set_random_seed(random_state)
     red = keras.Sequential(
         [
@@ -122,6 +143,8 @@ def entrenar_red(
     random_state=42,
     verbose=0,
 ):
+    import keras
+
     red = construir_red(X_train.shape[1], random_state=random_state)
     early_stopping = keras.callbacks.EarlyStopping(
         monitor="val_loss",
@@ -176,6 +199,278 @@ def comparar_modelos(resultado_baseline, resultado_red):
     return pd.DataFrame(filas)
 
 
+def construir_mlp_keras(input_dim, capas=(64, 32), dropout=0.3, learning_rate=1e-3):
+    import keras
+
+    modelo = keras.Sequential([keras.layers.Input(shape=(input_dim,))])
+    for unidades in capas:
+        modelo.add(keras.layers.Dense(unidades, activation="relu"))
+        if dropout > 0:
+            modelo.add(keras.layers.Dropout(dropout))
+    modelo.add(keras.layers.Dense(1, activation="sigmoid"))
+    modelo.compile(
+        optimizer=keras.optimizers.Adam(learning_rate=learning_rate),
+        loss="binary_crossentropy",
+        metrics=[keras.metrics.AUC(name="auc")],
+    )
+    return modelo
+
+
+def ejecutar_experimentos_mlflow(
+    X_train,
+    y_train,
+    X_val,
+    y_val,
+    nombre_experimento=NOMBRE_EXPERIMENTO,
+    tracking_uri="sqlite:///mlflow.db",
+    random_state=42,
+):
+    import mlflow
+    import mlflow.sklearn
+
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment(nombre_experimento)
+
+    clases = np.array([0, 1])
+    pesos = compute_class_weight(class_weight="balanced", classes=clases, y=y_train)
+    class_weight_dict = {0: float(pesos[0]), 1: float(pesos[1])}
+
+    experimentos = [
+        {
+            "run_name": "01_logreg_balanced_u040",
+            "tipo_modelo": "sklearn",
+            "familia": "LogisticRegression",
+            "params": {"C": 1.0, "class_weight": "balanced", "umbral": 0.40},
+        },
+        {
+            "run_name": "02_logreg_c01_balanced_u040",
+            "tipo_modelo": "sklearn",
+            "familia": "LogisticRegression",
+            "params": {"C": 0.1, "class_weight": "balanced", "umbral": 0.40},
+        },
+        {
+            "run_name": "03_random_forest_balanced_u035",
+            "tipo_modelo": "sklearn",
+            "familia": "RandomForestClassifier",
+            "params": {
+                "n_estimators": 200,
+                "max_depth": 6,
+                "class_weight": "balanced",
+                "umbral": 0.35,
+            },
+        },
+        {
+            "run_name": "04_mlp_keras_64_32_u040",
+            "tipo_modelo": "keras",
+            "familia": "MLP_Keras",
+            "params": {
+                "capas": "64-32",
+                "dropout": 0.3,
+                "learning_rate": 1e-3,
+                "epochs": 40,
+                "batch_size": 32,
+                "class_weight": "balanced",
+                "umbral": 0.40,
+            },
+        },
+        {
+            "run_name": "05_mlp_keras_128_64_32_u035",
+            "tipo_modelo": "keras",
+            "familia": "MLP_Keras",
+            "params": {
+                "capas": "128-64-32",
+                "dropout": 0.4,
+                "learning_rate": 5e-4,
+                "epochs": 50,
+                "batch_size": 32,
+                "class_weight": "balanced",
+                "umbral": 0.35,
+            },
+        },
+    ]
+
+    resultados_runs = []
+
+    for exp in experimentos:
+        with mlflow.start_run(run_name=exp["run_name"]) as run:
+            params = exp["params"]
+            umbral = params["umbral"]
+            mlflow.log_params(
+                {
+                    "tipo_modelo": exp["tipo_modelo"],
+                    "familia": exp["familia"],
+                    **params,
+                }
+            )
+
+            if exp["familia"] == "LogisticRegression":
+                modelo = LogisticRegression(
+                    C=params["C"],
+                    class_weight=params["class_weight"],
+                    max_iter=1000,
+                    random_state=random_state,
+                )
+                modelo.fit(X_train, y_train)
+                train_proba = modelo.predict_proba(X_train)[:, 1]
+                val_proba = modelo.predict_proba(X_val)[:, 1]
+                mlflow.sklearn.log_model(modelo, name="model")
+
+            elif exp["familia"] == "RandomForestClassifier":
+                modelo = RandomForestClassifier(
+                    n_estimators=params["n_estimators"],
+                    max_depth=params["max_depth"],
+                    class_weight=params["class_weight"],
+                    random_state=random_state,
+                )
+                modelo.fit(X_train, y_train)
+                train_proba = modelo.predict_proba(X_train)[:, 1]
+                val_proba = modelo.predict_proba(X_val)[:, 1]
+                mlflow.sklearn.log_model(
+                    modelo,
+                    name="model",
+                    skops_trusted_types=["sklearn.tree._tree.Tree"],
+                )
+
+            else:
+                import keras
+                import mlflow.keras
+
+                keras.utils.set_random_seed(random_state)
+                capas_tupla = tuple(int(x) for x in params["capas"].split("-"))
+                modelo = construir_mlp_keras(
+                    input_dim=X_train.shape[1],
+                    capas=capas_tupla,
+                    dropout=params["dropout"],
+                    learning_rate=params["learning_rate"],
+                )
+                early_stop = keras.callbacks.EarlyStopping(
+                    monitor="val_auc",
+                    mode="max",
+                    patience=8,
+                    restore_best_weights=True,
+                )
+                modelo.fit(
+                    X_train,
+                    y_train,
+                    validation_data=(X_val, y_val),
+                    epochs=params["epochs"],
+                    batch_size=params["batch_size"],
+                    class_weight=class_weight_dict,
+                    callbacks=[early_stop],
+                    verbose=0,
+                )
+                train_proba = modelo.predict(X_train, verbose=0).ravel()
+                val_proba = modelo.predict(X_val, verbose=0).ravel()
+                mlflow.keras.log_model(modelo, name="model")
+
+            metricas_train = calcular_metricas_binarias(y_train, train_proba, umbral)
+            metricas_val = calcular_metricas_binarias(y_val, val_proba, umbral)
+
+            mlflow.log_metrics(
+                {
+                    **{f"train_{k}": v for k, v in metricas_train.items()},
+                    **{f"val_{k}": v for k, v in metricas_val.items()},
+                }
+            )
+
+            resultados_runs.append(
+                {
+                    "run_id": run.info.run_id,
+                    "run_name": exp["run_name"],
+                    "tipo_modelo": exp["tipo_modelo"],
+                    "familia": exp["familia"],
+                    "umbral": umbral,
+                    "modelo": modelo,
+                    **{f"train_{k}": v for k, v in metricas_train.items()},
+                    **{f"val_{k}": v for k, v in metricas_val.items()},
+                }
+            )
+
+    return resultados_runs
+
+
+def seleccionar_modelo_ganador(resultados_runs, recall_minimo=0.80):
+    df = pd.DataFrame(resultados_runs)
+    candidatos = df[df["val_recall"] >= recall_minimo]
+    if candidatos.empty:
+        ganador_row = df.sort_values(
+            by=["val_recall", "val_f1", "val_auc_roc"], ascending=[False, False, False]
+        ).iloc[0]
+    else:
+        ganador_row = candidatos.sort_values(
+            by=["val_f1", "val_auc_roc", "val_recall"], ascending=[False, False, False]
+        ).iloc[0]
+
+    for item in resultados_runs:
+        if item["run_id"] == ganador_row["run_id"]:
+            return item
+    raise RuntimeError("No se pudo recuperar el modelo ganador.")
+
+
+def exportar_artefactos_produccion(
+    ganador,
+    preprocesador,
+    directorio_salida=DIRECTORIO_MODELOS,
+):
+    directorio = Path(directorio_salida)
+    directorio.mkdir(parents=True, exist_ok=True)
+
+    ruta_preprocesador = directorio / "preprocesador.joblib"
+    joblib.dump(preprocesador, ruta_preprocesador)
+
+    if ganador["tipo_modelo"] == "keras":
+        nombre_archivo_modelo = "modelo.keras"
+        ruta_modelo = directorio / nombre_archivo_modelo
+        ganador["modelo"].save(ruta_modelo)
+    else:
+        nombre_archivo_modelo = "modelo_baseline.joblib"
+        ruta_modelo = directorio / nombre_archivo_modelo
+        joblib.dump(ganador["modelo"], ruta_modelo)
+
+    config = {
+        "experimento_mlflow": NOMBRE_EXPERIMENTO,
+        "run_id": ganador["run_id"],
+        "run_name": ganador["run_name"],
+        "tipo_modelo": ganador["tipo_modelo"],
+        "familia": ganador["familia"],
+        "archivo_modelo": nombre_archivo_modelo,
+        "archivo_preprocesador": "preprocesador.joblib",
+        "umbral": float(ganador["umbral"]),
+        "columnas_numericas": COLUMNAS_NUMERICAS,
+        "columnas_categoricas": COLUMNAS_CATEGORICAS,
+        "metricas_validacion": {
+            "val_auc_roc": float(ganador["val_auc_roc"]),
+            "val_recall": float(ganador["val_recall"]),
+            "val_precision": float(ganador["val_precision"]),
+            "val_f1": float(ganador["val_f1"]),
+        },
+    }
+
+    ruta_config = directorio / "config.json"
+    ruta_config.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    return ruta_modelo, ruta_preprocesador, ruta_config
+
+
+def verificar_carga_artefactos(X_muestra, directorio_salida=DIRECTORIO_MODELOS):
+    directorio = Path(directorio_salida)
+    config = json.loads((directorio / "config.json").read_text(encoding="utf-8"))
+    preprocesador = joblib.load(directorio / config["archivo_preprocesador"])
+    X_proc = preprocesador.transform(X_muestra)
+
+    ruta_modelo = directorio / config["archivo_modelo"]
+    if config["tipo_modelo"] == "keras":
+        import keras
+
+        modelo = keras.models.load_model(ruta_modelo)
+        probas = modelo.predict(X_proc, verbose=0).ravel()
+    else:
+        modelo = joblib.load(ruta_modelo)
+        probas = modelo.predict_proba(X_proc)[:, 1]
+
+    preds = (probas >= config["umbral"]).astype(int)
+    return config, probas, preds
+
+
 def main():
     datos = cargar_datos()
     X_train, X_val, X_test, y_train, y_val, _ = dividir_datos(datos)
@@ -184,18 +479,32 @@ def main():
         preprocesador, X_train, X_val, X_test
     )
 
-    resultado = entrenar_baseline(X_train_proc, y_train, X_val_proc, y_val)
-    print(f"AUC-ROC en validacion: {resultado['auc_roc_val']:.4f}\n")
-    print("Barrido de umbrales en validacion:")
-    print(resultado["tabla_umbrales"].to_string(index=False))
-    print("\nUmbral seleccionado:", resultado["umbral_optimo"])
-    print("Metricas con umbral seleccionado:", resultado["metricas_optimo"])
-
-    resultado_red = entrenar_red(X_train_proc, y_train, X_val_proc, y_val)
-    print("\nComparacion baseline vs red neuronal en validacion:")
-    print(
-        comparar_modelos(resultado, resultado_red).to_string(index=False)
+    resultados = ejecutar_experimentos_mlflow(
+        X_train_proc, y_train, X_val_proc, y_val
     )
+    resumen = pd.DataFrame(resultados)[
+        [
+            "run_name",
+            "tipo_modelo",
+            "umbral",
+            "train_auc_roc",
+            "val_auc_roc",
+            "val_recall",
+            "val_precision",
+            "val_f1",
+        ]
+    ]
+    print("\nResumen de experimentos registrados en MLflow:")
+    print(resumen.to_string(index=False))
+
+    ganador = seleccionar_modelo_ganador(resultados)
+    exportar_artefactos_produccion(ganador, preprocesador)
+    config, probas, preds = verificar_carga_artefactos(X_val.iloc[:5])
+
+    print(f"\nModelo ganador exportado: {config['run_name']} ({config['archivo_modelo']})")
+    print("Verificacion de inferencia desde modelos/ (primeras 5 muestras val):")
+    print("Probabilidades:", np.round(probas, 4).tolist())
+    print("Predicciones:", preds.tolist())
 
 
 if __name__ == "__main__":
