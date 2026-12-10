@@ -1,0 +1,83 @@
+﻿name: Auditoria Automatica de PR
+
+on:
+  pull_request:
+    branches: [ dev, main ]
+    types: [ opened, synchronize, reopened ]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  auditar-pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar codigo de la PR
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Instalar dependencias (si existe requirements.txt)
+        run: |
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
+          pip install ruff pytest
+
+      - name: Verificar archivos prohibidos y referencia a Issue
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          python - << 'EOF'
+          import os, re, subprocess, sys
+
+          errores = []
+          pr_body = os.environ.get("PR_BODY") or ""
+          base_ref = os.environ.get("BASE_REF", "dev")
+
+          # 1. Comprobar que referencia una issue (#6, #7, etc.)
+          if not re.search(r"#\d+", pr_body):
+              errores.append("- La descripcion de la PR no referencia ninguna issue (ej. `Cierra #6`).")
+
+          # 2. Revisar archivos modificados en la PR
+          diff_files = subprocess.check_output(
+              ["git", "diff", "--name-only", f"origin/{base_ref}...HEAD"], text=True
+          ).splitlines()
+
+          for f in diff_files:
+              if f.startswith("data/") and f.endswith(".csv"):
+                  errores.append(f"- Archivo CSV prohibido en Git: `{f}`")
+              if f.endswith((".keras", ".h5", ".pkl", ".joblib")) and os.path.exists(f):
+                  size_mb = os.path.getsize(f) / (1024 * 1024)
+                  if size_mb > 15:
+                      errores.append(f"- Binario demasiado pesado ({size_mb:.1f} MB): `{f}`")
+
+          # 3. Chequeo basico de posible data leakage en src/preprocesado.py
+          if "src/preprocesado.py" in diff_files and os.path.exists("src/preprocesado.py"):
+              code = open("src/preprocesado.py", encoding="utf-8").read()
+              if re.search(r"fit_transform\([^)]*(X_test|X_val|df\b)", code):
+                  errores.append("- Posible **data leakage** detectado en `src/preprocesado.py`: `fit_transform` aplicado fuera de `train`.")
+
+          if errores:
+              print("## Auditoria Automatica: CAMBIOS REQUERIDOS\n" + "\n".join(errores))
+              sys.exit(1)
+          print("## Auditoria Automatica: Estructura y reglas de repositorio OK")
+          EOF
+
+      - name: Ejecutar Linter (Ruff)
+        run: ruff check . --exit-zero
+
+      - name: Ejecutar Tests (Pytest)
+        run: |
+          if [ -d tests ] && [ "$(ls -A tests/*.py 2>/dev/null)" ]; then
+            pytest -v
+          else
+            echo "Sin archivos test_*.py todavia; omitiendo pytest."
+          fi
