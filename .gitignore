@@ -11,3 +11,5 @@ modelos/*.joblib
 .ipynb_checkpoints/
 
 mlflow.db
+
+reports/

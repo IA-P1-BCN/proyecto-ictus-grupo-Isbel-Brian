@@ -27,6 +27,12 @@ from src.preprocesado import (
     dividir_datos,
 )
 
+from src.explicabilidad import (
+    construir_explainer,
+    guardar_graficos_shap,
+    valores_shap,
+)
+
 NOMBRE_EXPERIMENTO = "riesgo-ictus-f5"
 DIRECTORIO_MODELOS = Path("modelos")
 
@@ -715,6 +721,16 @@ def main(ejecutar_cv=False):
         print("\nValidacion cruzada (StratifiedKFold k=5) sobre train:")
         print(resumen_cv.to_string(index=False))
         registrar_cv_en_mlflow(resumen_cv)
+
+    muestra_fondo = X_train_proc[:200]
+    joblib.dump(muestra_fondo, DIRECTORIO_MODELOS / "X_fondo.joblib")
+    explainer = construir_explainer(ganador["modelo"], muestra_fondo)
+    valores = valores_shap(explainer, X_val_proc)
+    columnas_proc = [str(c) for c in preprocesador.get_feature_names_out()]
+    rutas_shap = guardar_graficos_shap(
+        valores, X_val_proc, columnas_proc, Path("reports")
+    )
+    print("\nGraficos SHAP guardados:", {k: str(v) for k, v in rutas_shap.items()})
 
 
 if __name__ == "__main__":

@@ -10,6 +10,12 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from src.explicabilidad import (
+    construir_explainer,
+    factores_principales,
+    valores_shap,
+)
+
 NOMBRE_MODELO = "Riesgo de Ictus"
 
 
@@ -32,21 +38,25 @@ def cargar_artefactos(directorio=None):
         modelo = keras.models.load_model(ruta_modelo)
     else:
         modelo = joblib.load(ruta_modelo)
-    return config, preprocesador, modelo
+    ruta_fondo = directorio / "X_fondo.joblib"
+    fondo = joblib.load(ruta_fondo) if ruta_fondo.is_file() else None
+    return config, preprocesador, modelo, fondo
 
 
 @asynccontextmanager
 async def lifespan(app):
     try:
-        config, preprocesador, modelo = cargar_artefactos()
+        config, preprocesador, modelo, fondo = cargar_artefactos()
         app.state.config = config
         app.state.preprocesador = preprocesador
         app.state.modelo = modelo
+        app.state.fondo = fondo
         app.state.error = None
     except Exception as exc:  # noqa: BLE001
         app.state.config = None
         app.state.preprocesador = None
         app.state.modelo = None
+        app.state.fondo = None
         app.state.error = str(exc)
     yield
 
@@ -77,12 +87,24 @@ class Prediccion(BaseModel):
     umbral: float
 
 
+class Explicacion(BaseModel):
+    probabilidad: float
+    umbral: float
+    factores_riesgo: list[dict]
+
+
 def _comprobar_artefactos():
     if app.state.modelo is None or app.state.preprocesador is None:
         detalle = app.state.error or "artefactos no cargados"
         raise HTTPException(
             status_code=503, detail=f"Servicio no disponible: {detalle}"
         )
+
+
+def _probabilidad(X):
+    if app.state.config["tipo_modelo"] == "keras":
+        return float(np.ravel(app.state.modelo.predict(X, verbose=0))[0])
+    return float(app.state.modelo.predict_proba(X)[0, 1])
 
 
 @app.get("/health")
@@ -110,10 +132,7 @@ def predict(paciente: Paciente):
 
     try:
         X = app.state.preprocesador.transform(datos)
-        if config["tipo_modelo"] == "keras":
-            probabilidad = float(np.ravel(app.state.modelo.predict(X, verbose=0))[0])
-        else:
-            probabilidad = float(app.state.modelo.predict_proba(X)[0, 1])
+        probabilidad = _probabilidad(X)
     except Exception as exc:
         raise HTTPException(
             status_code=500, detail=f"Error al predecir: {exc}"
@@ -124,4 +143,33 @@ def predict(paciente: Paciente):
         probabilidad=probabilidad,
         prediccion=int(probabilidad >= umbral),
         umbral=umbral,
+    )
+
+
+@app.post("/explain", response_model=Explicacion)
+def explain(paciente: Paciente):
+    _comprobar_artefactos()
+    if app.state.fondo is None:
+        raise HTTPException(
+            status_code=503,
+            detail="No hay datos de fondo para explicar (modelos/X_fondo.joblib).",
+        )
+    config = app.state.config
+
+    datos = pd.DataFrame([paciente.model_dump()])
+    try:
+        X = app.state.preprocesador.transform(datos)
+        probabilidad = _probabilidad(X)
+        explainer = construir_explainer(app.state.modelo, app.state.fondo)
+        valores = valores_shap(explainer, X)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"Error al explicar: {exc}"
+        ) from exc
+
+    columnas = [str(c) for c in app.state.preprocesador.get_feature_names_out()]
+    return Explicacion(
+        probabilidad=probabilidad,
+        umbral=float(config["umbral"]),
+        factores_riesgo=factores_principales(valores[0], columnas, top_n=5),
     )
