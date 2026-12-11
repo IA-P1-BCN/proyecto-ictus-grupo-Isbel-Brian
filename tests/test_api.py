@@ -170,3 +170,20 @@ def test_predict_devuelve_503_sin_artefactos(cliente_sin_artefactos):
     respuesta = cliente_sin_artefactos.post("/predict", json=PACIENTE_VALIDO)
 
     assert respuesta.status_code == 503
+
+
+def test_predict_rechaza_campo_faltante(cliente):
+    paciente = dict(PACIENTE_VALIDO)
+    paciente.pop("age")
+
+    respuesta = cliente.post("/predict", json=paciente)
+
+    assert respuesta.status_code == 422
+
+
+def test_predict_es_determinista_para_la_misma_entrada(cliente):
+    primera = cliente.post("/predict", json=PACIENTE_VALIDO)
+    segunda = cliente.post("/predict", json=PACIENTE_VALIDO)
+
+    assert primera.status_code == segunda.status_code == 200
+    assert primera.json() == segunda.json()
