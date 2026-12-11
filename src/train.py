@@ -1,3 +1,4 @@
+import argparse
 import json
 from pathlib import Path
 
@@ -13,7 +14,8 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
-from sklearn.model_selection import StratifiedKFold
+from sklearn.model_selection import StratifiedKFold, train_test_split
+from sklearn.pipeline import Pipeline
 from sklearn.utils.class_weight import compute_class_weight
 
 from src.preprocesado import (
@@ -476,15 +478,29 @@ class ClasificadorKeras(BaseEstimator, ClassifierMixin):
         dropout=0.3,
         epochs=30,
         batch_size=32,
+        paciencia=10,
+        validacion=0.15,
         random_state=42,
     ):
         self.capas = capas
         self.dropout = dropout
         self.epochs = epochs
         self.batch_size = batch_size
+        self.paciencia = paciencia
+        self.validacion = validacion
         self.random_state = random_state
 
     def fit(self, X, y):
+        import keras
+
+        y = np.asarray(y)
+        X_ajuste, X_val, y_ajuste, y_val = train_test_split(
+            X,
+            y,
+            test_size=self.validacion,
+            stratify=y,
+            random_state=self.random_state,
+        )
         self.modelo_ = construir_red(
             X.shape[1],
             capas=self.capas,
@@ -492,11 +508,19 @@ class ClasificadorKeras(BaseEstimator, ClassifierMixin):
             random_state=self.random_state,
         )
         self.modelo_.fit(
-            X,
-            np.asarray(y),
+            X_ajuste,
+            y_ajuste,
+            validation_data=(X_val, y_val),
             epochs=self.epochs,
             batch_size=self.batch_size,
-            class_weight=calcular_class_weight(y),
+            class_weight=calcular_class_weight(y_ajuste),
+            callbacks=[
+                keras.callbacks.EarlyStopping(
+                    monitor="val_loss",
+                    patience=self.paciencia,
+                    restore_best_weights=True,
+                )
+            ],
             verbose=0,
         )
         self.classes_ = np.unique(y)
@@ -516,16 +540,35 @@ def _seleccionar_filas(conjunto, indices):
     return conjunto[indices]
 
 
-def evaluar_con_cv(modelo, X, y, k=5, umbral=0.4, random_state=42):
+def evaluar_con_cv(
+    modelo, X, y, k=5, umbral=None, random_state=42, preprocesador=None
+):
     y = np.asarray(y)
     skf = StratifiedKFold(n_splits=k, shuffle=True, random_state=random_state)
     filas = []
     for fold, (idx_train, idx_val) in enumerate(skf.split(X, y), start=1):
-        modelo_fold = clone(modelo)
-        modelo_fold.fit(_seleccionar_filas(X, idx_train), y[idx_train])
+        X_train_fold = _seleccionar_filas(X, idx_train)
+        X_val_fold = _seleccionar_filas(X, idx_val)
+        y_train_fold = y[idx_train]
         y_val = y[idx_val]
-        y_proba = modelo_fold.predict_proba(_seleccionar_filas(X, idx_val))[:, 1]
-        y_pred = (y_proba >= umbral).astype(int)
+
+        modelo_fold = clone(modelo)
+        if preprocesador is not None:
+            modelo_fold = Pipeline(
+                [("preprocesador", clone(preprocesador)), ("modelo", modelo_fold)]
+            )
+        modelo_fold.fit(X_train_fold, y_train_fold)
+
+        y_proba_train = modelo_fold.predict_proba(X_train_fold)[:, 1]
+        y_proba = modelo_fold.predict_proba(X_val_fold)[:, 1]
+        umbral_fold = (
+            float(umbral)
+            if umbral is not None
+            else seleccionar_umbral_optimo(
+                evaluar_umbrales(y_train_fold, y_proba_train)
+            )[0]
+        )
+        y_pred = (y_proba >= umbral_fold).astype(int)
         auc_roc = (
             float(roc_auc_score(y_val, y_proba))
             if len(np.unique(y_val)) > 1
@@ -534,8 +577,9 @@ def evaluar_con_cv(modelo, X, y, k=5, umbral=0.4, random_state=42):
         filas.append(
             {
                 "fold": fold,
-                "n_val": int(len(idx_val)),
+                "n_val": len(idx_val),
                 "positivos_val": int(y_val.sum()),
+                "umbral": umbral_fold,
                 "auc_roc": auc_roc,
                 "recall": float(recall_score(y_val, y_pred, zero_division=0)),
                 "precision": float(precision_score(y_val, y_pred, zero_division=0)),
@@ -556,16 +600,26 @@ def resumir_cv(tabla_folds):
 
 
 def comparar_familias_con_cv(
-    modelos, X, y, k=5, umbral=0.4, random_state=42
+    modelos, X, y, k=5, umbral=None, random_state=42, preprocesador=None
 ):
     filas = []
     for nombre, modelo in modelos.items():
-        resumen = resumir_cv(
-            evaluar_con_cv(
-                modelo, X, y, k=k, umbral=umbral, random_state=random_state
-            )
+        tabla_folds = evaluar_con_cv(
+            modelo,
+            X,
+            y,
+            k=k,
+            umbral=umbral,
+            random_state=random_state,
+            preprocesador=preprocesador,
         )
-        fila = {"modelo": nombre, "k": k, "umbral": umbral}
+        resumen = resumir_cv(tabla_folds)
+        fila = {
+            "modelo": nombre,
+            "k": k,
+            "umbral": float(tabla_folds["umbral"].mean()),
+            "umbral_std": float(tabla_folds["umbral"].std()),
+        }
         for metrica, valores in resumen.items():
             fila[f"{metrica}_media"] = valores["media"]
             fila[f"{metrica}_std"] = valores["std"]
@@ -616,7 +670,7 @@ def registrar_cv_en_mlflow(
             )
 
 
-def main():
+def main(ejecutar_cv=False):
     datos = cargar_datos()
     X_train, X_val, X_test, y_train, y_val, _ = dividir_datos(datos)
     preprocesador = construir_preprocesador()
@@ -651,13 +705,28 @@ def main():
     print("Probabilidades:", np.round(probas, 4).tolist())
     print("Predicciones:", preds.tolist())
 
-    resumen_cv = comparar_familias_con_cv(
-        modelos_a_comparar(), X_train_proc, y_train
-    )
-    print("\nValidacion cruzada (StratifiedKFold k=5) sobre train:")
-    print(resumen_cv.to_string(index=False))
-    registrar_cv_en_mlflow(resumen_cv)
+    if ejecutar_cv:
+        resumen_cv = comparar_familias_con_cv(
+            modelos_a_comparar(),
+            X_train,
+            y_train,
+            preprocesador=construir_preprocesador(),
+        )
+        print("\nValidacion cruzada (StratifiedKFold k=5) sobre train:")
+        print(resumen_cv.to_string(index=False))
+        registrar_cv_en_mlflow(resumen_cv)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(
+        description="Entrena, exporta y evalua el modelo de riesgo de ictus."
+    )
+    parser.add_argument(
+        "--cv",
+        action="store_true",
+        help=(
+            "Ejecuta la validacion cruzada comparativa (lenta) y la registra "
+            "en MLflow."
+        ),
+    )
+    main(ejecutar_cv=parser.parse_args().cv)

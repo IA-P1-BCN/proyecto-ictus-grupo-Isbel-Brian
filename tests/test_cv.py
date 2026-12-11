@@ -1,8 +1,10 @@
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
+from sklearn.preprocessing import OneHotEncoder
 
 from src.train import (
     ClasificadorKeras,
@@ -118,3 +120,38 @@ def test_clasificador_keras_expone_predict_proba():
 
     assert proba.shape == (60, 2)
     assert np.allclose(proba.sum(axis=1), 1.0)
+
+
+def test_clasificador_keras_valida_y_aplica_early_stopping():
+    X, y = _datos(n=60, positivos=12)
+    clasificador = ClasificadorKeras(epochs=2, random_state=42)
+
+    clasificador.fit(X, y)
+
+    assert "val_loss" in clasificador.modelo_.history.history
+
+
+def test_evaluar_con_cv_elige_umbral_en_cada_fold():
+    X, y = _datos()
+
+    tabla = evaluar_con_cv(LogisticRegression(max_iter=500), X, y, k=3)
+
+    assert "umbral" in tabla.columns
+    assert tabla["umbral"].between(0.15, 0.60).all()
+
+
+def test_evaluar_con_cv_ajusta_el_preprocesador_solo_en_el_fold():
+    X, y = _datos(n=60, positivos=12)
+    df = pd.DataFrame(X, columns=["a", "b", "c", "d"])
+    df["categoria"] = np.where(np.arange(len(df)) % 2 == 0, "A", "B")
+    preprocesador = ColumnTransformer(
+        [("cat", OneHotEncoder(handle_unknown="ignore"), ["categoria"])],
+        remainder="passthrough",
+    )
+
+    tabla = evaluar_con_cv(
+        LogisticRegression(max_iter=500), df, y, k=3, preprocesador=preprocesador
+    )
+
+    assert len(tabla) == 3
+    assert not hasattr(preprocesador, "transformers_")
