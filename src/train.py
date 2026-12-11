@@ -1,9 +1,11 @@
+import argparse
 import json
 from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.base import BaseEstimator, ClassifierMixin, clone
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -12,6 +14,8 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
+from sklearn.model_selection import StratifiedKFold, train_test_split
+from sklearn.pipeline import Pipeline
 from sklearn.utils.class_weight import compute_class_weight
 
 from src.preprocesado import (
@@ -100,21 +104,17 @@ def entrenar_baseline(
     }
 
 
-def construir_red(entrada_dim, random_state=42):
+def construir_red(entrada_dim, capas=(64, 32), dropout=0.3, random_state=42):
     import keras
 
     keras.utils.set_random_seed(random_state)
-    red = keras.Sequential(
-        [
-            keras.layers.Input(shape=(entrada_dim,)),
-            keras.layers.Dense(64, activation="relu"),
-            keras.layers.Dropout(0.3),
-            keras.layers.Dense(32, activation="relu"),
-            keras.layers.Dropout(0.3),
-            keras.layers.Dense(1, activation="sigmoid"),
-        ],
-        name="red_ictus",
-    )
+    red = keras.Sequential(name="red_ictus")
+    red.add(keras.layers.Input(shape=(entrada_dim,)))
+    for unidades in capas:
+        red.add(keras.layers.Dense(unidades, activation="relu"))
+        if dropout > 0:
+            red.add(keras.layers.Dropout(dropout))
+    red.add(keras.layers.Dense(1, activation="sigmoid"))
     red.compile(
         optimizer="adam",
         loss="binary_crossentropy",
@@ -471,7 +471,206 @@ def verificar_carga_artefactos(X_muestra, directorio_salida=DIRECTORIO_MODELOS):
     return config, probas, preds
 
 
-def main():
+class ClasificadorKeras(BaseEstimator, ClassifierMixin):
+    def __init__(
+        self,
+        capas=(64, 32),
+        dropout=0.3,
+        epochs=30,
+        batch_size=32,
+        paciencia=10,
+        validacion=0.15,
+        random_state=42,
+    ):
+        self.capas = capas
+        self.dropout = dropout
+        self.epochs = epochs
+        self.batch_size = batch_size
+        self.paciencia = paciencia
+        self.validacion = validacion
+        self.random_state = random_state
+
+    def fit(self, X, y):
+        import keras
+
+        y = np.asarray(y)
+        X_ajuste, X_val, y_ajuste, y_val = train_test_split(
+            X,
+            y,
+            test_size=self.validacion,
+            stratify=y,
+            random_state=self.random_state,
+        )
+        self.modelo_ = construir_red(
+            X.shape[1],
+            capas=self.capas,
+            dropout=self.dropout,
+            random_state=self.random_state,
+        )
+        self.modelo_.fit(
+            X_ajuste,
+            y_ajuste,
+            validation_data=(X_val, y_val),
+            epochs=self.epochs,
+            batch_size=self.batch_size,
+            class_weight=calcular_class_weight(y_ajuste),
+            callbacks=[
+                keras.callbacks.EarlyStopping(
+                    monitor="val_loss",
+                    patience=self.paciencia,
+                    restore_best_weights=True,
+                )
+            ],
+            verbose=0,
+        )
+        self.classes_ = np.unique(y)
+        return self
+
+    def predict_proba(self, X):
+        proba = np.ravel(self.modelo_.predict(X, verbose=0))
+        return np.column_stack([1 - proba, proba])
+
+    def predict(self, X):
+        return (self.predict_proba(X)[:, 1] >= 0.5).astype(int)
+
+
+def _seleccionar_filas(conjunto, indices):
+    if hasattr(conjunto, "iloc"):
+        return conjunto.iloc[indices]
+    return conjunto[indices]
+
+
+def evaluar_con_cv(
+    modelo, X, y, k=5, umbral=None, random_state=42, preprocesador=None
+):
+    y = np.asarray(y)
+    skf = StratifiedKFold(n_splits=k, shuffle=True, random_state=random_state)
+    filas = []
+    for fold, (idx_train, idx_val) in enumerate(skf.split(X, y), start=1):
+        X_train_fold = _seleccionar_filas(X, idx_train)
+        X_val_fold = _seleccionar_filas(X, idx_val)
+        y_train_fold = y[idx_train]
+        y_val = y[idx_val]
+
+        modelo_fold = clone(modelo)
+        if preprocesador is not None:
+            modelo_fold = Pipeline(
+                [("preprocesador", clone(preprocesador)), ("modelo", modelo_fold)]
+            )
+        modelo_fold.fit(X_train_fold, y_train_fold)
+
+        y_proba_train = modelo_fold.predict_proba(X_train_fold)[:, 1]
+        y_proba = modelo_fold.predict_proba(X_val_fold)[:, 1]
+        umbral_fold = (
+            float(umbral)
+            if umbral is not None
+            else seleccionar_umbral_optimo(
+                evaluar_umbrales(y_train_fold, y_proba_train)
+            )[0]
+        )
+        y_pred = (y_proba >= umbral_fold).astype(int)
+        auc_roc = (
+            float(roc_auc_score(y_val, y_proba))
+            if len(np.unique(y_val)) > 1
+            else float("nan")
+        )
+        filas.append(
+            {
+                "fold": fold,
+                "n_val": len(idx_val),
+                "positivos_val": int(y_val.sum()),
+                "umbral": umbral_fold,
+                "auc_roc": auc_roc,
+                "recall": float(recall_score(y_val, y_pred, zero_division=0)),
+                "precision": float(precision_score(y_val, y_pred, zero_division=0)),
+                "f1": float(f1_score(y_val, y_pred, zero_division=0)),
+            }
+        )
+    return pd.DataFrame(filas)
+
+
+def resumir_cv(tabla_folds):
+    resumen = {}
+    for metrica in ("auc_roc", "recall", "precision", "f1"):
+        resumen[metrica] = {
+            "media": float(tabla_folds[metrica].mean()),
+            "std": float(tabla_folds[metrica].std()),
+        }
+    return resumen
+
+
+def comparar_familias_con_cv(
+    modelos, X, y, k=5, umbral=None, random_state=42, preprocesador=None
+):
+    filas = []
+    for nombre, modelo in modelos.items():
+        tabla_folds = evaluar_con_cv(
+            modelo,
+            X,
+            y,
+            k=k,
+            umbral=umbral,
+            random_state=random_state,
+            preprocesador=preprocesador,
+        )
+        resumen = resumir_cv(tabla_folds)
+        fila = {
+            "modelo": nombre,
+            "k": k,
+            "umbral": float(tabla_folds["umbral"].mean()),
+            "umbral_std": float(tabla_folds["umbral"].std()),
+        }
+        for metrica, valores in resumen.items():
+            fila[f"{metrica}_media"] = valores["media"]
+            fila[f"{metrica}_std"] = valores["std"]
+        filas.append(fila)
+    return pd.DataFrame(filas)
+
+
+def modelos_a_comparar(random_state=42):
+    return {
+        "logreg": LogisticRegression(
+            class_weight="balanced", max_iter=1000, random_state=random_state
+        ),
+        "random_forest": RandomForestClassifier(
+            n_estimators=200,
+            max_depth=6,
+            class_weight="balanced",
+            random_state=random_state,
+        ),
+        "red_keras": ClasificadorKeras(epochs=30, random_state=random_state),
+    }
+
+
+def registrar_cv_en_mlflow(
+    tabla_resumen,
+    nombre_experimento=NOMBRE_EXPERIMENTO,
+    tracking_uri="sqlite:///mlflow.db",
+):
+    import mlflow
+
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment(nombre_experimento)
+    columnas_metrica = [
+        columna
+        for columna in tabla_resumen.columns
+        if columna.endswith(("_media", "_std"))
+    ]
+    for _, fila in tabla_resumen.iterrows():
+        with mlflow.start_run(run_name=f"cv_{fila['modelo']}"):
+            mlflow.log_params(
+                {
+                    "modelo": fila["modelo"],
+                    "k": int(fila["k"]),
+                    "umbral": float(fila["umbral"]),
+                }
+            )
+            mlflow.log_metrics(
+                {columna: float(fila[columna]) for columna in columnas_metrica}
+            )
+
+
+def main(ejecutar_cv=False):
     datos = cargar_datos()
     X_train, X_val, X_test, y_train, y_val, _ = dividir_datos(datos)
     preprocesador = construir_preprocesador()
@@ -506,6 +705,28 @@ def main():
     print("Probabilidades:", np.round(probas, 4).tolist())
     print("Predicciones:", preds.tolist())
 
+    if ejecutar_cv:
+        resumen_cv = comparar_familias_con_cv(
+            modelos_a_comparar(),
+            X_train,
+            y_train,
+            preprocesador=construir_preprocesador(),
+        )
+        print("\nValidacion cruzada (StratifiedKFold k=5) sobre train:")
+        print(resumen_cv.to_string(index=False))
+        registrar_cv_en_mlflow(resumen_cv)
+
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(
+        description="Entrena, exporta y evalua el modelo de riesgo de ictus."
+    )
+    parser.add_argument(
+        "--cv",
+        action="store_true",
+        help=(
+            "Ejecuta la validacion cruzada comparativa (lenta) y la registra "
+            "en MLflow."
+        ),
+    )
+    main(ejecutar_cv=parser.parse_args().cv)
