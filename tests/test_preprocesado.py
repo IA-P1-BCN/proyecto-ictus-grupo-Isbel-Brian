@@ -64,6 +64,43 @@ def test_cargar_datos_falla_si_no_existe_el_csv(tmp_path):
         cargar_datos(tmp_path / "no-existe.csv")
 
 
+def test_cargar_datos_falla_si_falta_la_columna_objetivo(tmp_path):
+    ruta = tmp_path / "sin-objetivo.csv"
+    pd.DataFrame([_fila()]).drop(columns=["stroke"]).to_csv(ruta, index=False)
+
+    with pytest.raises(ValueError):
+        cargar_datos(ruta)
+
+
+def test_ajustar_y_transformar_falla_si_falta_una_columna_esperada():
+    X_train = _features(4)
+    X_val = _features(2).drop(columns=["smoking_status"])
+    X_test = _features(2)
+    preprocesador = construir_preprocesador()
+
+    with pytest.raises(ValueError):
+        ajustar_y_transformar(preprocesador, X_train, X_val, X_test)
+
+
+def test_transformacion_produce_formas_y_tipos_consistentes():
+    X_train = _features(6)
+    X_val = _features(3)
+    X_test = _features(2)
+    preprocesador = construir_preprocesador()
+
+    train_t, val_t, test_t = ajustar_y_transformar(
+        preprocesador, X_train, X_val, X_test
+    )
+
+    assert train_t.shape[0] == len(X_train)
+    assert val_t.shape[0] == len(X_val)
+    assert test_t.shape[0] == len(X_test)
+    assert train_t.shape[1] == val_t.shape[1] == test_t.shape[1]
+    for matriz in (train_t, val_t, test_t):
+        assert matriz.dtype == np.float64
+        assert np.isfinite(matriz).all()
+
+
 def test_dividir_datos_estratificado_70_15_15():
     filas = [_fila(id=i, stroke=1 if i < 50 else 0, age=float(i)) for i in range(1000)]
     X_train, X_val, X_test, y_train, y_val, y_test = dividir_datos(pd.DataFrame(filas))
