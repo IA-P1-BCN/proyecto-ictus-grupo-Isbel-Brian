@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: ictus-api
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: MODELOS_URL
+        sync: false
+
+  - type: web
+    name: ictus-streamlit
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: sh -c "streamlit run streamlit.py --server.address 0.0.0.0 --server.port $PORT"
+    autoDeploy: true
+    envVars:
+      - key: MODELOS_URL
+        sync: false

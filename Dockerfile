@@ -13,6 +13,15 @@ COPY api/ ./api/
 COPY modelos/ ./modelos/
 COPY streamlit.py .
 
+ARG MODELOS_URL=""
+RUN if [ -n "$MODELOS_URL" ]; then \
+        python -c "import urllib.request, zipfile; urllib.request.urlretrieve('$MODELOS_URL', '/tmp/modelos.zip'); zipfile.ZipFile('/tmp/modelos.zip').extractall('modelos/')" \
+        && rm /tmp/modelos.zip; \
+    fi
+
 EXPOSE 8000
 
-CMD ["uvicorn", "api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD python -c "import os, urllib.request as u; u.urlopen('http://127.0.0.1:' + os.environ.get('PORT', '8000') + '/health', timeout=4)" || exit 1
+
+CMD ["sh", "-c", "uvicorn api.app:app --host 0.0.0.0 --port ${PORT:-8000}"]
