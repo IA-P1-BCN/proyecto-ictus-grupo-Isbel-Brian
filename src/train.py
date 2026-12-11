@@ -4,6 +4,7 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.base import BaseEstimator, ClassifierMixin, clone
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
@@ -12,6 +13,7 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
+from sklearn.model_selection import StratifiedKFold
 from sklearn.utils.class_weight import compute_class_weight
 
 from src.preprocesado import (
@@ -100,21 +102,17 @@ def entrenar_baseline(
     }
 
 
-def construir_red(entrada_dim, random_state=42):
+def construir_red(entrada_dim, capas=(64, 32), dropout=0.3, random_state=42):
     import keras
 
     keras.utils.set_random_seed(random_state)
-    red = keras.Sequential(
-        [
-            keras.layers.Input(shape=(entrada_dim,)),
-            keras.layers.Dense(64, activation="relu"),
-            keras.layers.Dropout(0.3),
-            keras.layers.Dense(32, activation="relu"),
-            keras.layers.Dropout(0.3),
-            keras.layers.Dense(1, activation="sigmoid"),
-        ],
-        name="red_ictus",
-    )
+    red = keras.Sequential(name="red_ictus")
+    red.add(keras.layers.Input(shape=(entrada_dim,)))
+    for unidades in capas:
+        red.add(keras.layers.Dense(unidades, activation="relu"))
+        if dropout > 0:
+            red.add(keras.layers.Dropout(dropout))
+    red.add(keras.layers.Dense(1, activation="sigmoid"))
     red.compile(
         optimizer="adam",
         loss="binary_crossentropy",
@@ -471,6 +469,153 @@ def verificar_carga_artefactos(X_muestra, directorio_salida=DIRECTORIO_MODELOS):
     return config, probas, preds
 
 
+class ClasificadorKeras(BaseEstimator, ClassifierMixin):
+    def __init__(
+        self,
+        capas=(64, 32),
+        dropout=0.3,
+        epochs=30,
+        batch_size=32,
+        random_state=42,
+    ):
+        self.capas = capas
+        self.dropout = dropout
+        self.epochs = epochs
+        self.batch_size = batch_size
+        self.random_state = random_state
+
+    def fit(self, X, y):
+        self.modelo_ = construir_red(
+            X.shape[1],
+            capas=self.capas,
+            dropout=self.dropout,
+            random_state=self.random_state,
+        )
+        self.modelo_.fit(
+            X,
+            np.asarray(y),
+            epochs=self.epochs,
+            batch_size=self.batch_size,
+            class_weight=calcular_class_weight(y),
+            verbose=0,
+        )
+        self.classes_ = np.unique(y)
+        return self
+
+    def predict_proba(self, X):
+        proba = np.ravel(self.modelo_.predict(X, verbose=0))
+        return np.column_stack([1 - proba, proba])
+
+    def predict(self, X):
+        return (self.predict_proba(X)[:, 1] >= 0.5).astype(int)
+
+
+def _seleccionar_filas(conjunto, indices):
+    if hasattr(conjunto, "iloc"):
+        return conjunto.iloc[indices]
+    return conjunto[indices]
+
+
+def evaluar_con_cv(modelo, X, y, k=5, umbral=0.4, random_state=42):
+    y = np.asarray(y)
+    skf = StratifiedKFold(n_splits=k, shuffle=True, random_state=random_state)
+    filas = []
+    for fold, (idx_train, idx_val) in enumerate(skf.split(X, y), start=1):
+        modelo_fold = clone(modelo)
+        modelo_fold.fit(_seleccionar_filas(X, idx_train), y[idx_train])
+        y_val = y[idx_val]
+        y_proba = modelo_fold.predict_proba(_seleccionar_filas(X, idx_val))[:, 1]
+        y_pred = (y_proba >= umbral).astype(int)
+        auc_roc = (
+            float(roc_auc_score(y_val, y_proba))
+            if len(np.unique(y_val)) > 1
+            else float("nan")
+        )
+        filas.append(
+            {
+                "fold": fold,
+                "n_val": int(len(idx_val)),
+                "positivos_val": int(y_val.sum()),
+                "auc_roc": auc_roc,
+                "recall": float(recall_score(y_val, y_pred, zero_division=0)),
+                "precision": float(precision_score(y_val, y_pred, zero_division=0)),
+                "f1": float(f1_score(y_val, y_pred, zero_division=0)),
+            }
+        )
+    return pd.DataFrame(filas)
+
+
+def resumir_cv(tabla_folds):
+    resumen = {}
+    for metrica in ("auc_roc", "recall", "precision", "f1"):
+        resumen[metrica] = {
+            "media": float(tabla_folds[metrica].mean()),
+            "std": float(tabla_folds[metrica].std()),
+        }
+    return resumen
+
+
+def comparar_familias_con_cv(
+    modelos, X, y, k=5, umbral=0.4, random_state=42
+):
+    filas = []
+    for nombre, modelo in modelos.items():
+        resumen = resumir_cv(
+            evaluar_con_cv(
+                modelo, X, y, k=k, umbral=umbral, random_state=random_state
+            )
+        )
+        fila = {"modelo": nombre, "k": k, "umbral": umbral}
+        for metrica, valores in resumen.items():
+            fila[f"{metrica}_media"] = valores["media"]
+            fila[f"{metrica}_std"] = valores["std"]
+        filas.append(fila)
+    return pd.DataFrame(filas)
+
+
+def modelos_a_comparar(random_state=42):
+    return {
+        "logreg": LogisticRegression(
+            class_weight="balanced", max_iter=1000, random_state=random_state
+        ),
+        "random_forest": RandomForestClassifier(
+            n_estimators=200,
+            max_depth=6,
+            class_weight="balanced",
+            random_state=random_state,
+        ),
+        "red_keras": ClasificadorKeras(epochs=30, random_state=random_state),
+    }
+
+
+def registrar_cv_en_mlflow(
+    tabla_resumen,
+    nombre_experimento=NOMBRE_EXPERIMENTO,
+    tracking_uri="sqlite:///mlflow.db",
+):
+    import mlflow
+
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment(nombre_experimento)
+    columnas_metrica = [
+        columna
+        for columna in tabla_resumen.columns
+        if columna.endswith(("_media", "_std"))
+    ]
+    for _, fila in tabla_resumen.iterrows():
+        with mlflow.start_run(run_name=f"cv_{fila['modelo']}"):
+            mlflow.log_params(
+                {
+                    "modelo": fila["modelo"],
+                    "k": int(fila["k"]),
+                    "umbral": float(fila["umbral"]),
+                }
+            )
+            mlflow.log_metrics(
+                {columna: float(fila[columna]) for columna in columnas_metrica}
+            )
+
+
 def main():
     datos = cargar_datos()
     X_train, X_val, X_test, y_train, y_val, _ = dividir_datos(datos)
@@ -505,6 +650,13 @@ def main():
     print("Verificacion de inferencia desde modelos/ (primeras 5 muestras val):")
     print("Probabilidades:", np.round(probas, 4).tolist())
     print("Predicciones:", preds.tolist())
+
+    resumen_cv = comparar_familias_con_cv(
+        modelos_a_comparar(), X_train_proc, y_train
+    )
+    print("\nValidacion cruzada (StratifiedKFold k=5) sobre train:")
+    print(resumen_cv.to_string(index=False))
+    registrar_cv_en_mlflow(resumen_cv)
 
 
 if __name__ == "__main__":
