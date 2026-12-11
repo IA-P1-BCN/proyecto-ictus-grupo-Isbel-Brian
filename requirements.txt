@@ -12,3 +12,4 @@ pytest
 httpx
 ruff
 ipykernel
+streamlit==1.68.0
