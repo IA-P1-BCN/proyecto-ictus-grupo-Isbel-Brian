@@ -143,6 +143,23 @@ python scripts/evaluar_test.py
 
 El script carga `modelos/config.json`, `modelos/preprocesador.joblib` y el modelo indicado en `config.json`, reproduce la partición `test` con `src.preprocesado.cargar_datos` y `dividir_datos`, y aplica una única vez el umbral congelado `0.40` sin reajustar ni modificar el modelo ni el umbral.
 
+## Despliegue en Render
+
+El despliegue se define con el Blueprint `render.yaml`:
+
+- **ictus-api**: la API FastAPI, con health check en `/health`.
+- **ictus-streamlit**: el dashboard, en un segundo servicio.
+
+Pasos:
+
+1. En Render, *New* → *Blueprint*, conectar este repositorio y elegir la rama.
+2. Render lee `render.yaml` y crea los servicios. El despliegue es automático en cada push a esa rama (`autoDeploy: true`).
+3. Definir la variable `MODELOS_URL` (en *Environment*) con la URL de un ZIP que contenga `config.json`, `preprocesador.joblib` y el modelo. El `Dockerfile` lo descarga y lo descomprime en `modelos/` durante el build, porque los binarios no se suben a git.
+
+El contenedor escucha en `$PORT`, que Render inyecta.
+
+> En el plan gratuito el servicio se suspende tras un periodo de inactividad y tarda en despertar.
+
 ## Flujo de trabajo
 
 - `main`: versión estable. Solo recibe Pull Requests revisados.
