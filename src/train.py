@@ -18,6 +18,11 @@ from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.utils.class_weight import compute_class_weight
 
+from src.explicabilidad import (
+    construir_explainer,
+    guardar_graficos_shap,
+    valores_shap,
+)
 from src.preprocesado import (
     COLUMNAS_CATEGORICAS,
     COLUMNAS_NUMERICAS,
@@ -25,12 +30,6 @@ from src.preprocesado import (
     cargar_datos,
     construir_preprocesador,
     dividir_datos,
-)
-
-from src.explicabilidad import (
-    construir_explainer,
-    guardar_graficos_shap,
-    valores_shap,
 )
 
 NOMBRE_EXPERIMENTO = "riesgo-ictus-f5"

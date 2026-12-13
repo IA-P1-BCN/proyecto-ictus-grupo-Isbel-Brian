@@ -13,9 +13,9 @@ def construir_explainer(modelo, X_fondo):
     if hasattr(modelo, "estimators_"):
         return shap.TreeExplainer(modelo)
     if hasattr(modelo, "predict_proba"):
-        prediccion = lambda x: modelo.predict_proba(x)[:, 1]  # noqa: E731
+        prediccion = lambda x: modelo.predict_proba(x)[:, 1]
     else:
-        prediccion = lambda x: np.ravel(modelo.predict(x, verbose=0))  # noqa: E731
+        prediccion = lambda x: np.ravel(modelo.predict(x, verbose=0))
     return shap.KernelExplainer(prediccion, X_fondo)
 
 

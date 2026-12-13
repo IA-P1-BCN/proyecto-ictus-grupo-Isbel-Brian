@@ -5,6 +5,8 @@ tensorflow==2.22.0
 mlflow==3.18.1
 matplotlib
 seaborn
+shap==0.51.0; python_version < "3.12"
+shap==0.54.1; python_version >= "3.12"
 fastapi
 uvicorn[standard]
 pydantic
