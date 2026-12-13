@@ -87,6 +87,7 @@ def _crear_artefactos(directorio):
 
     joblib.dump(preprocesador, directorio / "preprocesador.joblib")
     joblib.dump(modelo, directorio / "modelo_baseline.joblib")
+    joblib.dump(preprocesador.transform(X), directorio / "X_fondo.joblib")
     config = {
         "run_name": "fake_logreg",
         "tipo_modelo": "sklearn",
@@ -187,3 +188,25 @@ def test_predict_es_determinista_para_la_misma_entrada(cliente):
 
     assert primera.status_code == segunda.status_code == 200
     assert primera.json() == segunda.json()
+
+
+def test_explain_devuelve_factores_de_riesgo(cliente):
+    respuesta = cliente.post("/explain", json=PACIENTE_VALIDO)
+
+    assert respuesta.status_code == 200
+    cuerpo = respuesta.json()
+    assert 0.0 <= cuerpo["probabilidad"] <= 1.0
+    assert cuerpo["umbral"] == UMBRAL
+    factores = cuerpo["factores_riesgo"]
+    assert len(factores) == 5
+    for factor in factores:
+        assert set(factor) == {"variable", "contribucion", "direccion"}
+        assert factor["direccion"] in {"aumenta", "reduce"}
+    contribuciones = [abs(factor["contribucion"]) for factor in factores]
+    assert contribuciones == sorted(contribuciones, reverse=True)
+
+
+def test_explain_devuelve_503_sin_fondo(cliente_sin_artefactos):
+    respuesta = cliente_sin_artefactos.post("/explain", json=PACIENTE_VALIDO)
+
+    assert respuesta.status_code == 503
