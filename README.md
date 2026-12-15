@@ -57,16 +57,24 @@ pip install -r requirements.txt
 
 ```
 .
-├── api/app.py                     # API REST FastAPI (/health, /predict)
+├── .github/workflows/             # CI (Ruff + Pytest) y auditoría automática de PRs
+├── api/app.py                     # API REST FastAPI (/health, /predict, /explain)
 ├── data/                          # CSV en local (ignorado por git)
-├── modelos/                       # Artefactos del modelo (binarios ignorados, config.json versionado)
+├── modelos/                       # Artefactos del modelo (binarios ignorados; config.json y artefactos.zip versionados)
 ├── notebooks/01_eda_y_modelos.ipynb # EDA y experimentación
-├── scripts/evaluar_test.py        # Evaluación única final en test
+├── scripts/
+│   ├── empaquetar_modelos.py      # Genera modelos/artefactos.zip para despliegue
+│   └── evaluar_test.py            # Evaluación única final en test
 ├── src/
+│   ├── explicabilidad.py          # SHAP global y por paciente
 │   ├── preprocesado.py            # Pipeline de preprocesado (sin data leakage)
 │   └── train.py                   # Baseline, red Keras, MLflow y validación cruzada
 ├── streamlit.py                   # Dashboard interactivo
 ├── tests/                         # Suite de Pytest
+├── Dockerfile                     # Imagen de la API y del dashboard
+├── docker-compose.yml             # Ejecución local de API y Streamlit
+├── render.yaml                    # Blueprint de despliegue en Render
+├── .gitignore
 ├── pytest.ini
 └── requirements.txt
 ```
@@ -78,7 +86,7 @@ Todos los comandos se ejecutan desde la raíz del proyecto, con el entorno virtu
 ### Entrenar
 
 ```bash
-python src/train.py
+python -m src.train
 ```
 
 Genera los experimentos en MLflow, selecciona el modelo ganador en validación y exporta los artefactos a `modelos/` (`preprocesador.joblib`, el modelo y `config.json` con el umbral).
