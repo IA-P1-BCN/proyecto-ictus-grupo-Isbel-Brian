@@ -14,13 +14,47 @@ COPY modelos/ ./modelos/
 COPY streamlit.py .
 
 ARG MODELOS_URL=""
-RUN if [ -n "$MODELOS_URL" ]; then \
-        python -c "import urllib.request, zipfile; urllib.request.urlretrieve('$MODELOS_URL', '/tmp/artefactos.zip'); zipfile.ZipFile('/tmp/artefactos.zip').extractall('modelos/')" \
-        && rm /tmp/artefactos.zip; \
-    elif [ -f modelos/artefactos.zip ]; then \
-        python -c "import zipfile; zipfile.ZipFile('modelos/artefactos.zip').extractall('modelos/')" \
-        && rm modelos/artefactos.zip; \
-    fi
+RUN MODELOS_URL="$MODELOS_URL" python - <<'PY'
+import os
+import shutil
+import urllib.request
+import zipfile
+from pathlib import Path
+
+dst = Path("modelos")
+dst.mkdir(exist_ok=True)
+local_zip = dst / "artefactos.zip"
+url = os.environ.get("MODELOS_URL", "").strip()
+zip_path = Path("/tmp/artefactos.zip") if url else local_zip
+
+if url:
+    urllib.request.urlretrieve(url, zip_path)
+elif not local_zip.is_file():
+    raise SystemExit("No hay MODELOS_URL ni modelos/artefactos.zip")
+
+with zipfile.ZipFile(zip_path) as zf:
+    entries = [n for n in zf.namelist() if not n.endswith("/")]
+    if not entries:
+        raise SystemExit("El ZIP de artefactos esta vacio")
+    strip_prefix = all(n.startswith("modelos/") for n in entries)
+    for name in entries:
+        rel = Path(name[len("modelos/"):] if strip_prefix else name)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise SystemExit(f"Ruta insegura en el ZIP: {name}")
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(name) as source, target.open("wb") as dest:
+            shutil.copyfileobj(source, dest)
+
+if not (dst / "config.json").is_file():
+    raise SystemExit("Los artefactos no quedaron directamente en modelos/")
+if (dst / "modelos").exists():
+    raise SystemExit("Estructura duplicada detectada: modelos/modelos")
+
+zip_path.unlink(missing_ok=True)
+if local_zip.exists():
+    local_zip.unlink()
+PY
 
 EXPOSE 8000
 
