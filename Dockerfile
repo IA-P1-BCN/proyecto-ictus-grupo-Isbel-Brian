@@ -14,7 +14,8 @@ COPY modelos/ ./modelos/
 COPY streamlit.py .
 
 ARG MODELOS_URL=""
-RUN MODELOS_URL="$MODELOS_URL" python - <<'PY'
+ARG GITHUB_TOKEN=""
+RUN MODELOS_URL="$MODELOS_URL" GITHUB_TOKEN="$GITHUB_TOKEN" python - <<'PY'
 import os
 import shutil
 import urllib.request
@@ -25,10 +26,17 @@ dst = Path("modelos")
 dst.mkdir(exist_ok=True)
 local_zip = dst / "artefactos.zip"
 url = os.environ.get("MODELOS_URL", "").strip()
+token = os.environ.get("GITHUB_TOKEN", "").strip()
 zip_path = Path("/tmp/artefactos.zip") if url else local_zip
 
 if url:
-    urllib.request.urlretrieve(url, zip_path)
+    headers = {"User-Agent": "ictus-f5-builder"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+        headers["Accept"] = "application/octet-stream"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=60) as resp, zip_path.open("wb") as out:
+        shutil.copyfileobj(resp, out)
 elif not local_zip.is_file():
     raise SystemExit("No hay MODELOS_URL ni modelos/artefactos.zip")
 
@@ -61,4 +69,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD python -c "import os, urllib.request as u; u.urlopen('http://127.0.0.1:' + os.environ.get('PORT', '8000') + '/health', timeout=4)" || exit 1
 
-CMD ["sh", "-c", "uvicorn api.app:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "python -m uvicorn api.app:app --host 0.0.0.0 --port ${PORT:-8000}"]
