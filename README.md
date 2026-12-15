@@ -99,7 +99,12 @@ uvicorn api.app:app --reload
 
 - `GET /health`: estado del servicio y de los artefactos cargados.
 - `POST /predict`: recibe los datos clínicos de un paciente y devuelve la probabilidad y la predicción binaria usando el umbral de `modelos/config.json`.
+- `POST /explain`: misma entrada que `/predict` y devuelve, además, los cinco factores que más influyen en el riesgo de ese paciente (SHAP). Requiere `modelos/X_fondo.joblib`.
 - Documentación interactiva (Swagger): `http://localhost:8000/docs`.
+
+### Explicabilidad (SHAP)
+
+`python -m src.train` exporta `modelos/X_fondo.joblib` (muestra de train) y genera en `reports/` los gráficos `shap_summary.png` y `shap_beeswarm.png` con el modelo ganador y el conjunto de validación. El módulo `src/explicabilidad.py` elige el explainer adecuado (Linear, Tree o Kernel) y calcula la contribución de cada variable con su dirección.
 
 ### Dashboard
 
@@ -150,11 +155,19 @@ El despliegue se define con el Blueprint `render.yaml`:
 - **ictus-api**: la API FastAPI, con health check en `/health`.
 - **ictus-streamlit**: el dashboard, en un segundo servicio.
 
+Los binarios del modelo no se versionan (`modelos/*.joblib` está en `.gitignore`), pero el despliegue necesita `config.json`, `preprocesador.joblib`, el modelo y `X_fondo.joblib`. Por eso se guarda un paquete pequeño, `modelos/artefactos.zip` (unos 8 KB), que se genera con:
+
+```bash
+python scripts/empaquetar_modelos.py
+```
+
+El `Dockerfile` descomprime ese ZIP en `modelos/` durante el build. También acepta la variable de build `MODELOS_URL` con la URL pública de otro ZIP, que tiene prioridad si está definida.
+
 Pasos:
 
 1. En Render, *New* → *Blueprint*, conectar este repositorio y elegir la rama.
-2. Render lee `render.yaml` y crea los servicios. El despliegue es automático en cada push a esa rama (`autoDeploy: true`).
-3. Definir la variable `MODELOS_URL` (en *Environment*) con la URL de un ZIP que contenga `config.json`, `preprocesador.joblib` y el modelo. El `Dockerfile` lo descarga y lo descomprime en `modelos/` durante el build, porque los binarios no se suben a git.
+2. Render lee `render.yaml`, construye la imagen con el ZIP incluido y crea los servicios. El despliegue es automático en cada push a esa rama (`autoDeploy: true`).
+3. Comprobar el health check: `GET https://<servicio>.onrender.com/health`.
 
 El contenedor escucha en `$PORT`, que Render inyecta.
 
