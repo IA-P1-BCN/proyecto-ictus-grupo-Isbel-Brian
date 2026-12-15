@@ -14,8 +14,7 @@ COPY modelos/ ./modelos/
 COPY streamlit.py .
 
 ARG MODELOS_URL=""
-ARG GITHUB_TOKEN=""
-RUN MODELOS_URL="$MODELOS_URL" GITHUB_TOKEN="$GITHUB_TOKEN" python - <<'PY'
+RUN --mount=type=secret,id=github_token MODELOS_URL="$MODELOS_URL" python - <<'PY'
 import os
 import shutil
 import urllib.request
@@ -26,7 +25,8 @@ dst = Path("modelos")
 dst.mkdir(exist_ok=True)
 local_zip = dst / "artefactos.zip"
 url = os.environ.get("MODELOS_URL", "").strip()
-token = os.environ.get("GITHUB_TOKEN", "").strip()
+token_path = Path("/run/secrets/github_token")
+token = token_path.read_text(encoding="utf-8").strip() if token_path.is_file() else ""
 zip_path = Path("/tmp/artefactos.zip") if url else local_zip
 
 if url:
