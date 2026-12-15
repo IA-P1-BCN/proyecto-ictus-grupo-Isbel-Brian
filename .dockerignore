@@ -10,3 +10,7 @@ __pycache__/
 .env
 .env.*
 *.log
+# Los binarios viajan en modelos/artefactos.zip
+modelos/*.joblib
+modelos/*.keras
+modelos/*.h5

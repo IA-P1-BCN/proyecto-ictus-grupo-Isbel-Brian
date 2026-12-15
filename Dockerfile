@@ -15,8 +15,11 @@ COPY streamlit.py .
 
 ARG MODELOS_URL=""
 RUN if [ -n "$MODELOS_URL" ]; then \
-        python -c "import urllib.request, zipfile; urllib.request.urlretrieve('$MODELOS_URL', '/tmp/modelos.zip'); zipfile.ZipFile('/tmp/modelos.zip').extractall('modelos/')" \
-        && rm /tmp/modelos.zip; \
+        python -c "import urllib.request, zipfile; urllib.request.urlretrieve('$MODELOS_URL', '/tmp/artefactos.zip'); zipfile.ZipFile('/tmp/artefactos.zip').extractall('modelos/')" \
+        && rm /tmp/artefactos.zip; \
+    elif [ -f modelos/artefactos.zip ]; then \
+        python -c "import zipfile; zipfile.ZipFile('modelos/artefactos.zip').extractall('modelos/')" \
+        && rm modelos/artefactos.zip; \
     fi
 
 EXPOSE 8000

@@ -1,6 +1,6 @@
 {
   "experimento_mlflow": "riesgo-ictus-f5",
-  "run_id": "c49f053cc4364802900e7010f8098afd",
+  "run_id": "f2de41990b3b4cbdb2b38e4ada7f056c",
   "run_name": "01_logreg_balanced_u040",
   "tipo_modelo": "sklearn",
   "familia": "LogisticRegression",
