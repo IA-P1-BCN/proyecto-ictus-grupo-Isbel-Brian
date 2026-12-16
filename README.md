@@ -10,6 +10,8 @@ Proyecto de clasificación binaria para estimar el riesgo de ictus a partir de v
 - [Estructura del proyecto](#estructura-del-proyecto)
 - [Uso](#uso)
 - [Modelo y resultados](#modelo-y-resultados)
+- [Evaluación Final en Test](#evaluación-final-en-test-modelo-congelado)
+- [Despliegue en Render](#despliegue-en-render)
 - [Flujo de trabajo](#flujo-de-trabajo)
 
 ## Conjunto de datos
@@ -41,16 +43,20 @@ pytest, httpx, ruff, ipykernel, streamlit==1.68.0
 # 1. Entrar al proyecto
 cd proyecto-ictus-grupo-Isbel-Brian
 
-# 2. Crear y activar el entorno virtual
+# 2. Crear el entorno virtual
 python -m venv .venv
-source .venv/bin/activate        # Linux / macOS
-# .venv\Scripts\activate         # Windows
 
-# 3. Instalar dependencias
+# 3. Activar el entorno virtual
+# Linux / macOS
+source .venv/bin/activate
+# Windows
+.venv\Scripts\activate
+
+# 4. Instalar dependencias
 pip install -r requirements.txt
 
-# 4. Colocar el CSV descargado en data/
-#    data/healthcare-dataset-stroke-data.csv
+# 5. Colocar el CSV descargado en data/
+# data/healthcare-dataset-stroke-data.csv
 ```
 
 ## Estructura del proyecto
@@ -139,10 +145,10 @@ ruff check .
 Evaluación única ejecutada sobre la partición reservada `test` (15%) utilizando el modelo seleccionado en validación (`01_logreg_balanced_u040`, `LogisticRegression` con `class_weight="balanced"`) y el umbral fijo de decisión `0.40` (`modelos/config.json`).
 
 | Conjunto | Umbral | AUC-ROC | Recall | Precision | F1-score |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Train** | 0.40 | 0.8573 | — | — | — |
-| **Validación** | 0.40 | 0.8017 | 0.8378 | 0.1040 | 0.1851 |
-| **Test (evaluación única)** | 0.40 | **0.8222** | **0.8108** | **0.1158** | **0.2027** |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Train | 0.40 | 0.8573 | — | — | — |
+| Validación | 0.40 | 0.8017 | 0.8378 | 0.1040 | 0.1851 |
+| Test (evaluación única) | 0.40 | 0.8222 | 0.8108 | 0.1158 | 0.2027 |
 
 ### Análisis de generalización (`train` vs `test`)
 - **Estabilidad del AUC-ROC:** La diferencia entre `train` (`0.8573`) y `test` (`0.8222`) es de `0.0351` puntos (inferior al umbral de 5 puntos porcentuales), confirmando buena generalización sin sobreajuste.
@@ -161,7 +167,7 @@ El script carga `modelos/config.json`, `modelos/preprocesador.joblib` y el model
 El despliegue se define con el Blueprint `render.yaml`:
 
 - **ictus-api**: la API FastAPI, con health check en `/health`.
-- **ictus-streamlit**: el dashboard, en un segundo servicio.
+- **ictus-streamlit**: el dashboard (`app_streamlit.py`), en un segundo servicio.
 
 Los binarios del modelo no se versionan (`modelos/*.joblib` está en `.gitignore`), pero el despliegue necesita `config.json`, `preprocesador.joblib`, el modelo y `X_fondo.joblib`. Por eso se guarda un paquete pequeño, `modelos/artefactos.zip` (unos 8 KB), que se genera con:
 
@@ -170,6 +176,8 @@ python scripts/empaquetar_modelos.py
 ```
 
 El `Dockerfile` descomprime ese ZIP en `modelos/` durante el build. También acepta la variable de build `MODELOS_URL` con la URL pública de otro ZIP, que tiene prioridad si está definida.
+
+> **Notas de despliegue:** `MODELOS_URL` debe ser una URL limpia, sin rutas duplicadas ni segmentos repetidos. Si configuras un **Docker Command** en el panel de Render, este sobrescribe el `dockerCommand` de `render.yaml` y el `CMD` del `Dockerfile`.
 
 Pasos:
 
