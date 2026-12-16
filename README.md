@@ -69,7 +69,7 @@ pip install -r requirements.txt
 │   ├── explicabilidad.py          # SHAP global y por paciente
 │   ├── preprocesado.py            # Pipeline de preprocesado (sin data leakage)
 │   └── train.py                   # Baseline, red Keras, MLflow y validación cruzada
-├── streamlit.py                   # Dashboard interactivo
+├── app_streamlit.py               # Dashboard interactivo
 ├── tests/                         # Suite de Pytest
 ├── Dockerfile                     # Imagen de la API y del dashboard
 ├── docker-compose.yml             # Ejecución local de API y Streamlit
@@ -117,7 +117,7 @@ uvicorn api.app:app --reload
 ### Dashboard
 
 ```bash
-streamlit run streamlit.py
+python -m streamlit run app_streamlit.py
 ```
 
 ### Tests y linter

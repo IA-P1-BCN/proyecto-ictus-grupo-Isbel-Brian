@@ -11,7 +11,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY src/ ./src/
 COPY api/ ./api/
 COPY modelos/ ./modelos/
-COPY streamlit.py .
+COPY app_streamlit.py .
 
 ARG MODELOS_URL=""
 RUN --mount=type=secret,id=github_token MODELOS_URL="$MODELOS_URL" python - <<'PY'
